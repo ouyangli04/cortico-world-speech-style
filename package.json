@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-speech-style",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Speech style packs for Coopanion: one markdown file per style; the assistant loads the chosen one with a tool on demand instead of having it injected into the prompt.",
   "license": "MIT",

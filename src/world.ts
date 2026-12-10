@@ -1,14 +1,14 @@
 /**
- * 说话方式 World（公版）：管一份份风格 .md，不往系统提示里写任何东西。
+ * 说话方式 World（公版）：管一份份风格 .md，正文不往系统提示里写。
  *
  * 风格 = 风格文件夹里的一份 .md。这个 World 只做三件事：
  *   1. 把文件夹里的风格列出来、把选中那份的正文给助手读（style_list / style_show）；
  *   2. 切换（style_use）和关掉（style_off）；
  *   3. 把「现在用哪一份」记在 config.json 和风格文件夹的 _active.json 里。
  *
- * 为什么不注入：系统提示是别人的地盘。公版只在被调用时返回文本，
- * 助手想用就读、不想用就不读、随时可以不用——用完的风格留在对话里，下一条照样管用。
- * 风格只决定「怎么说」，冲突时身份、事实、红线优先；这段提醒随正文一起返回。
+ * 为什么正文不进提示：系统提示是别人的地盘。选中时只推一行内部指针（现在选着 X，
+ * 要按它说话先 style_show），正文仍只在 style_show 的返回值里。没有选中或名字找不到时
+ * 不推指针，保持原样。
  */
 import { existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +53,13 @@ export class SpeechStyleWorld implements World {
    * 写成功就保持 null，让设置页的下拉始终是唯一的选择来源。
    */
   private override: string | null = null;
+  /** 只有 start() 拿到 host 后才能把「现在选着谁」推给助手。 */
+  private host: WorldHost | null = null;
+  /** 设置页改 cfg 不会调用本类：用轻量轮询发现变化，再推一条内部指针事件。 */
+  private selectionTimer: ReturnType<typeof setInterval> | null = null;
+  private announcedKey: string | null = null;
+  private announcing = false;
+  private announceRetryAt = 0;
 
   constructor(cfg: SpeechStyleConfig, persist: PersistStyle) {
     this.cfg = cfg;
@@ -152,6 +159,7 @@ export class SpeechStyleWorld implements World {
   }
 
   async start(host: WorldHost): Promise<void> {
+    this.host = host;
     const dirs = this.dir();
     const custom = dirs.custom;
     if (custom) {
@@ -159,19 +167,63 @@ export class SpeechStyleWorld implements World {
         // 自定义目录不存在时不要替用户建：很可能是路径写错了，建一个空目录会把错误盖住。
         host.log?.warn?.(`[speech-style] 自定风格文件夹不存在：${custom}（不会自动创建；请在设置里改对，或留空只用包内 styles/）`);
       }
-      return;
+    } else if (!existsSync(DEFAULT_DIR)) {
+      try {
+        mkdirSync(DEFAULT_DIR, { recursive: true });
+        host.log?.warn?.(`[speech-style] 包内风格文件夹不存在，已建：${DEFAULT_DIR}`);
+      } catch (error) {
+        host.log?.warn?.(`[speech-style] 建不了风格文件夹 ${DEFAULT_DIR}：${errorMessage(error)}`);
+      }
     }
-    if (existsSync(DEFAULT_DIR)) return;
-    try {
-      mkdirSync(DEFAULT_DIR, { recursive: true });
-      host.log?.warn?.(`[speech-style] 包内风格文件夹不存在，已建：${DEFAULT_DIR}`);
-    } catch (error) {
-      host.log?.warn?.(`[speech-style] 建不了风格文件夹 ${DEFAULT_DIR}：${errorMessage(error)}`);
+    // 选中状态可能在 start 前就存在；先推一次，下一批请求能看到指针。
+    void this.announceSelection();
+    if (this.selectionTimer === null) {
+      this.selectionTimer = setInterval(() => void this.announceSelection(), 250);
+      (this.selectionTimer as { unref?: () => void }).unref?.();
     }
   }
 
   async stop(): Promise<void> {
-    // 没有后台连接或定时器；状态都在 config.json / _active.json 里。
+    if (this.selectionTimer !== null) {
+      clearInterval(this.selectionTimer);
+      this.selectionTimer = null;
+    }
+    this.host = null;
+    this.announcedKey = null;
+    this.announcing = false;
+    this.announceRetryAt = 0;
+  }
+
+  /** 只推一行指针；风格正文永远只在 style_show 的返回值里。 */
+  private async announceSelection(): Promise<void> {
+    const host = this.host;
+    if (!host || this.announcing || Date.now() < this.announceRetryAt) return;
+    const picked = this.pick();
+    const file = picked.file;
+    if (!file) {
+      this.announcedKey = null;
+      return;
+    }
+    const key = `${file.source}:${file.name}`;
+    if (key === this.announcedKey) return;
+    this.announcing = true;
+    try {
+      await host.pushEvent({
+        type: 'style-selected',
+        ts: nowIso(),
+        source: this.id,
+        tags: ['snapshot'],
+        origin: 'internal',
+        text: `[说话方式] 现在选着「${file.name}」。要按它说话，先调用 style_show（name:"${file.name}"）读一次；不读就不改变说话方式。`,
+      }, { trigger: 'piggyback' });
+      this.announcedKey = key;
+      this.announceRetryAt = 0;
+    } catch (error) {
+      this.announceRetryAt = Date.now() + 5000;
+      host.log?.warn?.(`[speech-style] 推选中指针失败：${errorMessage(error)}`);
+    } finally {
+      this.announcing = false;
+    }
   }
 
   private line(style: StyleFile, mark: boolean): string {
@@ -254,6 +306,7 @@ export class SpeechStyleWorld implements World {
       configError ? `config.json 没写进去（${configError}），这次只在当前进程里有效。` : '',
       activeError ? `_active.json 没写进去（${activeError}）；选择仍以 config.json 为准。` : '',
     ].filter(Boolean).join('\n');
+    void this.announceSelection();
     return {
       text: `已把当前选择改成「${file.name}」${file.summary ? `：${file.summary}` : ''}。下一步用 style_show 读它；不读就不影响说话。${notes ? `\n${notes}` : ''}`,
       ...(configError && activeError ? { failed: true as const } : {}),
@@ -279,6 +332,7 @@ export class SpeechStyleWorld implements World {
       configError ? `config.json 没写进去（${configError}），这次只在当前进程里有效。` : '',
       activeError ? `_active.json 没清掉（${activeError}）；选择仍以 config.json 为准。` : '',
     ].filter(Boolean).join('\n');
+    this.announcedKey = null;
     return {
       text: `已清掉当前选择，回到「${OFF_LABEL}」。之后 style_show 不带名字不会读任何风格；已经读进这段对话的正文不会消失，不想用就按边界提醒不再照它说。${notes ? `\n${notes}` : ''}`,
       ...(configError && activeError ? { failed: true as const } : {}),
@@ -309,7 +363,7 @@ export class SpeechStyleWorld implements World {
       {
         name: 'style_use',
         tags: ['write'],
-        description: 'Switch the selected speech style (writes config.json and the styles folder\'s _active.json). Nothing is injected: the next style_show without a name reads this one, and if it is never read it has no effect. Never changes identity, memory, facts or red lines.',
+        description: 'Switch the selected speech style (writes config.json and the styles folder\'s _active.json). This queues a one-line pointer event for the next request; the style body is only returned by style_show. Never changes identity, memory, facts or red lines.',
         parameters: {
           type: 'object',
           properties: {
@@ -322,7 +376,7 @@ export class SpeechStyleWorld implements World {
       {
         name: 'style_off',
         tags: ['write'],
-        description: 'Clear the selected speech style and go back to (not enabled). Nothing is injected either way; after this, style_show without a name has nothing to read. A style already read in this conversation stays in the conversation, so just stop following it if it is no longer wanted.',
+        description: 'Clear the selected speech style and go back to (not enabled). No new pointer is queued; a style already read in this conversation stays in the conversation, so just stop following it if it is no longer wanted.',
         parameters: { type: 'object', properties: {} },
         handler: async () => this.off(),
       },
@@ -420,6 +474,13 @@ export const definition: WorldDefinition<SpeechStyleConfig> = {
         summary: { zh: '清掉当前选择，不再默认读任何一份。', en: 'Clear the selected speech style.' },
       },
     ],
-    events: [],
+    events: [
+      {
+        type: 'style-selected',
+        description: { zh: '选中风格变化时的一行指针；不含风格正文。', en: 'A one-line pointer when the selected style changes; no style body.' },
+        trigger: 'piggyback',
+        tags: ['snapshot'],
+      },
+    ],
   },
 };
