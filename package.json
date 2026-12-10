@@ -1,0 +1,47 @@
+{
+  "name": "cortico-world-speech-style",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Speech style packs for Coopanion: one markdown file per style; the assistant loads the chosen one with a tool on demand instead of having it injected into the prompt.",
+  "license": "MIT",
+  "author": "cortico-world <cortico-world@users.noreply.github.com>",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "styles",
+    "docs",
+    "README.md",
+    "风格模板.md",
+    "训练模板.md",
+    "SOURCES.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "cortico-world",
+    "cortico",
+    "speech-style",
+    "persona",
+    "style-pack"
+  ],
+  "cortico": {
+    "kind": "world",
+    "api": 6,
+    "displayName": "说话方式",
+    "locales": {
+      "zh": {
+        "displayName": "说话方式",
+        "description": "一份 .md 一种说话方式；助手在需要时用工具读它，不往系统提示里塞东西。"
+      },
+      "en": {
+        "displayName": "Speech style",
+        "description": "One markdown file per speaking style; the assistant reads it with a tool when needed and nothing is injected into the system prompt."
+      }
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
